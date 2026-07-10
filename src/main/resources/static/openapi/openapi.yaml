@@ -1,0 +1,348 @@
+# src/main/resources/openapi/openapi.yaml
+# Todo el equipo (frontend, backend, QA) lo lee para entender el API
+
+openapi: "3.0.3"
+
+info:
+  title: "Biblioteca API"
+  description: |
+    API de biblioteca con arquitectura hexagonal. 
+    
+    ## Circuit Breaker 
+    Los endpoints de `/autores` consumen Open Library API de forma externa. 
+    Implementan Circuit Breaker: si Open Library falla, retornan datos de fallback.
+    El campo `fuenteDatos` indica si los datos son reales (`open-library`) o de fallback.
+    
+    ## Estados del Circuit Breaker 
+    - **CLOSED**: funcionamiento normal, datos reales de Open Library 
+    - **OPEN**: fallback activo, datos genéricos, campo `desdeCache: true` 
+    - **HALF_OPEN**: modo de prueba, recuperándose
+  version: "2.0.0"
+  contact:
+    name: "Equipo Backend"
+    email: "backend@biblioteca.pe"
+
+servers:
+  - url: "http://localhost:8080"
+    description: "Servidor local de desarrollo"
+  - url: "https://biblioteca.pe/api"
+    description: "Servidor de producción"
+
+# --- TAGS: agrupan los endpoints en Swagger UI ---
+tags:
+    - name: "Libros"
+      description: "Crud de libros en MongoDB"
+    - name: "Autores"
+      description: "Consulta de autores externos desde Open Library API con Circuit 
+Breaker"
+
+# --- PATHS: los endpoints de tu API -----
+paths:
+  /api/libros:
+    post:
+      tags: ["Libros"]
+      operationId: "crearLibro" # nombre del método generado en Java
+      summary: "Crea un nuevo libro"
+      description: "Registra un libro nuevo en la biblioteca."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LibroRequest"
+            example:
+              titulo: "Cien años de soledad"
+              autor: "Gabriel García Márquez"
+              autorOpenLibraryId: "OL1394865A"
+              anioPublicacion: 1967
+              categoria: "ficcion"
+              precio: 45.90
+              stock: 10
+      responses:
+        "201":
+          description: "Libro creado exitosamente"
+          content:
+              application/json:
+                schema:
+                  $ref: "#/components/schemas/LibroDto"
+        "400":
+          description: "Datos de entrada inválidos"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorDto"
+        "409":
+          description: "Ya existe un libro con ese título"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorDto"
+    get:
+        tags: ["Libros"]
+        operationId: "listarLibros"
+        summary: "Listar todos los libros"
+        parameters:
+          - name: categoria
+            in: query
+            required: false
+            description: "Filtrar por categoría"
+            schema:
+              type: string
+              example: "ficcion"
+        responses:
+          "200":
+            description: "Lista de libros"
+            content:
+              application/json:
+                schema:
+                  type: array
+                  items:
+                    $ref: "#/components/schemas/LibroDto"
+  /api/libros/{id}:
+    get:
+      tags: [ "Libros" ]
+      operationId: "buscarLibroPorId"
+      summary: "Buscar libro por ID"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: "ID MongoDB del libro (ObjectId de 24 caracteres)"
+          schema:
+            type: string
+            example: "64f1a2b3c4d5e6f7a8b9c0d1"
+      responses:
+        "200":
+          description: "Libro encontrado"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LibroDto"
+        "404":
+          description: "Libro no encontrado"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorDto"
+    put:
+      tags: [ "Libros" ]
+      operationId: "actualizarLibro"
+      summary: "Actualizar libro"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LibroRequest"
+      responses:
+        "200":
+          description: "Libro actualizado"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LibroDto"
+        "404":
+          description: "Libro no encontrado"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorDto"
+    delete:
+      tags: [ "Libros" ]
+      operationId: "eliminarLibro"
+      summary: "Eliminar libro"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "204":
+          description: "Libro eliminado"
+        "404":
+          description: "Libro no encontrado"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorDto"
+  /api/autores/libro/{libroId}:
+      get:
+        tags: [ "Autores" ]
+        operationId: "buscarAutorPorLibro"
+        summary: "Obtener autor de un libro desde Open Library"
+        description: |
+          Busca el libro en MongoDB, obtiene el autorOpenLibraryId y consulta 
+          Open Library API para enriquecer los datos del autor. 
+          
+          **Circuit Breaker**: si Open Library no responde, retorna 200 con 
+          datos de fallback. Ver campo `fuenteDatos` para saber el origen.
+        parameters:
+          - name: libroId
+            in: path
+            required: true
+            description: "ID del libro en MongoDB"
+            schema:
+              type: string
+              example: "64f1a2b3c4d5e6f7a8b9c0d1"
+        responses:
+          "200":
+            description: |
+              Autor encontrado. Revisar campo `fuenteDatos`: 
+              - `open-library`: datos reales de Open Library 
+              - `fallback`: Circuit Breaker activo, datos genéricos 
+              - `local`: el libro no tiene autorOpenLibraryId configurado
+            headers:
+              X-Data-Source:
+                description: "Origen de los datos: open-library | fallback | local"
+                schema: { type: string }
+              X-Circuit-Breaker-State:
+                description: "Estado del CB: CLOSED | OPEN | HALF_OPEN"
+                schema: { type: string }
+            content:
+              application/json:
+                schema:
+                  $ref: "#/components/schemas/AutorExternoDto"
+                examples:
+                  autorReal:
+                    summary: "Datos reales de Open Library"
+                    value:
+                      id: "OL1394865A"
+                      nombre: "Gabriel García Márquez"
+                      biografia: "Premio Nobel de Literatura 1982..."
+                      anioNacimiento: 1927
+                      anioFallecimiento: 2014
+                      desdeCache: false
+                      fuenteDatos: "open-library"
+                  autorFallback:
+                    summary: "Datos de fallback (Circuit Breaker abierto)"
+                    value:
+                      id: "OL1394865A"
+                      nombre: "Información no disponible temporalmente"
+                      biografia: "El servicio está en mantenimiento. Intente más 
+    tarde."
+                      desdeCache: true
+                      fuenteDatos: "fallback"
+          "404":
+            description: "El libro no existe en la BD local"
+            content:
+              application/json:
+                schema:
+                  $ref: "#/components/schemas/ErrorDto"
+
+# --- COMPONENTS: modelos reutilizables -----
+components:
+  schemas:
+    LibroRequest:
+      type: object
+      description: "Datos para crear o actualizar un libro"
+      required: [ titulo, autor, anioPublicacion, categoria, precio ]
+      properties:
+        titulo:
+          type: string
+          minLength: 2
+          maxLength: 200
+          example: "Cien años de soledad"
+        autor:
+          type: string
+          example: "Gabriel García Márquez"
+        autorOpenLibraryId:
+          type: string
+          description: "ID del autor en Open Library (opcional, para enriquecer 
+    datos)"
+          example: "OL1394865A"
+        anioPublicacion:
+          type: integer
+          minimum: 1000
+          maximum: 2100
+          example: 1967
+        categoria:
+          type: string
+          enum: [ ficcion, no-ficcion, fantasia, ciencia, historia, otro ]
+          example: "ficcion"
+        precio:
+          type: number
+          format: double
+          minimum: 0.01
+          example: 45.90
+        stock:
+          type: integer
+          minimum: 0
+          default: 0
+          example: 10
+
+    LibroDto:
+      type: object
+      description: "Datos del libro retornado por la API"
+      properties:
+        id:
+          type: string
+          example: "64f1a2b3c4d5e6f7a8b9c0d1"
+        titulo:
+          type: string
+          example: "Cien años de soledad"
+        autor:
+          type: string
+          example: "Gabriel García Márquez"
+        autorOpenLibraryId:
+          type: string
+          example: "OL1394865A"
+        anioPublicacion:
+          type: integer
+          example: 1967
+        categoria:
+          type: string
+          example: "ficcion"
+        precio:
+          type: number
+          format: double
+          example: 45.90
+        stock:
+          type: integer
+          example: 10
+
+    AutorExternoDto:
+      type: object
+      description: "Datos del autor desde Open Library o fallback"
+      properties:
+        id:
+          type: string
+          example: "OL1394865A"
+        nombre:
+          type: string
+          example: "Gabriel García Márquez"
+        biografia:
+          type: string
+        anioNacimiento:
+          type: integer
+          example: 1927
+        anioFallecimiento:
+          type: integer
+          example: 2014
+        desdeCache:
+          type: boolean
+          description: "true si los datos vienen del fallback (Circuit Breaker 
+  activo)"
+          example: false
+        fuenteDatos:
+          type: string
+          enum: [open-library, fallback, local]
+          description: "Origen real de los datos"
+          example: "open-library"
+
+    ErrorDto:
+      type: object
+      properties:
+        status:
+          type: integer
+          example: 404
+        mensaje:
+          type: string
+          example: "Libro no encontrado"
+        timestamp:
+          type: string
+          format: date-time
